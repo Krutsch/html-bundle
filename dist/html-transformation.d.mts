@@ -32,7 +32,6 @@ export declare class HTMLTransformer {
     takeRemovedFiles(): string[];
     remove(file: string): Promise<void>;
     cleanupGeneratedFiles(): Promise<void>;
-    cleanupStaleInlineBundleFiles(): Promise<void>;
     private removeGeneratedFile;
     private getBuildPath;
 }

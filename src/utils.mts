@@ -1,11 +1,13 @@
 import type { Config } from "./bundle.mjs";
 import type { Router } from "express-serve-static-core";
-import { copyFile, mkdir, readFile } from "fs/promises";
+import { access, copyFile, mkdir, readFile } from "fs/promises";
 import path from "path";
-import http, { type Server } from "http";
-import type { Server as HTTPSServer } from "https";
+import http from "http";
+import { Http2ServerRequest, Http2ServerResponse } from "node:http2";
+import type { Server } from "node:net";
+import { pathToFileURL } from "url";
+import { createServer as createPolyglotServer } from "@httptoolkit/httpolyglot";
 import express from "express";
-import httpolyglot from "httpolyglot";
 import postcssrc from "postcss-load-config";
 import cssnano from "cssnano";
 import { createSSEAdapter } from "./hmr-sse.mjs";
@@ -46,12 +48,12 @@ export type HMREvent = HMRMessage;
 export let serverSentEvents: undefined | ((event: HMREvent) => void);
 export async function createDefaultServer(
   isSecure: boolean,
-): Promise<[Router, Server | HTTPSServer]> {
+): Promise<[Router, Server]> {
   const router = express.Router();
-  const app = express();
+  const routes = express.Router();
 
   if (isSecure) {
-    app.use((req, res, next) => {
+    routes.use((req, res, next) => {
       const socket = req.socket as typeof req.socket & { encrypted?: boolean };
       if (socket.encrypted) {
         next();
@@ -63,8 +65,8 @@ export async function createDefaultServer(
     });
   }
 
-  app.use(router);
-  app.use(express.static(path.join(process.cwd(), bundleConfig.build)));
+  routes.use(router);
+  routes.use(express.static(path.join(process.cwd(), bundleConfig.build)));
 
   const sse = createSSEAdapter({ keepAlive: !isSecure });
   serverSentEvents = sse.publish;
@@ -73,7 +75,7 @@ export async function createDefaultServer(
     sse.connect(req, reply);
   });
 
-  app.use(async (_req, res) => {
+  routes.use(async (_req, res) => {
     res.setHeader("Content-Type", "text/html");
     const file = await readFile(
       path.join(process.cwd(), bundleConfig.build, "index.html"),
@@ -84,27 +86,48 @@ export async function createDefaultServer(
     res.send(file);
   });
 
-  const secureOptions = isSecure
-    ? {
-        key:
-          bundleConfig.key ||
-          (await readFile(path.join(process.cwd(), "localhost-key.pem"))),
-        cert:
-          bundleConfig.cert ||
-          (await readFile(path.join(process.cwd(), "localhost.pem"))),
-      }
-    : undefined;
+  const app = express().use(routes);
+  if (!isSecure) return [router, http.createServer(app)];
 
-  return [
-    router,
-    isSecure
-      ? httpolyglot.createServer(secureOptions!, app)
-      : http.createServer({}, app),
-  ];
+  const http2App = express().use(routes);
+  Object.setPrototypeOf(
+    http2App.request,
+    Object.create(
+      Http2ServerRequest.prototype,
+      Object.getOwnPropertyDescriptors(express.request),
+    ),
+  );
+  Object.setPrototypeOf(
+    http2App.response,
+    Object.create(
+      Http2ServerResponse.prototype,
+      Object.getOwnPropertyDescriptors(express.response),
+    ),
+  );
+
+  const server = createPolyglotServer(
+    {
+      tls: {
+        key: bundleConfig.key || (await readFile("localhost-key.pem")),
+        cert: bundleConfig.cert || (await readFile("localhost.pem")),
+        ALPNProtocols: ["h2", "http/1.1"],
+      },
+    },
+    (req, res) => {
+      if (req instanceof Http2ServerRequest) {
+        req.headers.host ??= req.authority;
+        http2App(req, res);
+      } else {
+        app(req, res);
+      }
+    },
+  );
+
+  return [router, server];
 }
 
 export function listenOnAvailablePort(
-  server: Server | HTTPSServer,
+  server: Server,
   port: number,
   host?: string,
 ): Promise<number> {
@@ -184,11 +207,13 @@ async function getBundleConfig(): Promise<Config> {
     host: "::",
   };
 
+  const cfgPath = path.resolve(process.cwd(), "bundle.config.js");
   try {
-    const cfgPath = path.resolve(process.cwd(), "bundle.config.js");
-    const config = await import(`file://${cfgPath}`);
-    return { ...base, ...config.default };
-  } catch {
-    return base;
+    await access(cfgPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return base;
+    throw error;
   }
+  const config = await import(pathToFileURL(cfgPath).href);
+  return { ...base, ...config.default };
 }

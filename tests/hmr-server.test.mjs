@@ -4,7 +4,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import http from "node:http";
+import { connect as connectHttp2 } from "node:http2";
 import https from "node:https";
 import {
   mkdtemp,
@@ -16,6 +18,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
@@ -106,6 +109,26 @@ function waitForListening(child, ms = 15000) {
   });
 }
 
+function collectEvents(stream, events) {
+  stream.setEncoding("utf8");
+  let buffer = "";
+  stream.on("data", (chunk) => {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n\n")) !== -1) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 2);
+      if (line.startsWith("data:")) {
+        try {
+          events.push(JSON.parse(line.slice(5).trim()));
+        } catch {
+          /* ignore keep-alive noise */
+        }
+      }
+    }
+  });
+}
+
 function subscribe(events, port = PORT) {
   // `listen()` logs "Server listening" before the socket is actually bound, so
   // the first connect can be refused — retry until the stream is open.
@@ -113,23 +136,7 @@ function subscribe(events, port = PORT) {
     let attempts = 0;
     const tryConnect = () => {
       const req = http.get(`http://127.0.0.1:${port}/hmr`, (res) => {
-        res.setEncoding("utf8");
-        let buffer = "";
-        res.on("data", (chunk) => {
-          buffer += chunk;
-          let index;
-          while ((index = buffer.indexOf("\n\n")) !== -1) {
-            const line = buffer.slice(0, index).trim();
-            buffer = buffer.slice(index + 2);
-            if (line.startsWith("data:")) {
-              try {
-                events.push(JSON.parse(line.slice(5).trim()));
-              } catch {
-                /* ignore keep-alive noise */
-              }
-            }
-          }
-        });
+        collectEvents(res, events);
         resolve(req);
       });
       req.on("error", (err) => {
@@ -250,7 +257,16 @@ function requestHttps(port, pathname) {
   });
 }
 
-test("secure HMR server redirects plain HTTP on the same port", async (t) => {
+async function requestHttp2(session, pathname) {
+  const request = session.request({ ":path": pathname });
+  const [headers] = await once(request, "response");
+  request.setEncoding("utf8");
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  return { statusCode: headers[":status"], body };
+}
+
+test("secure HMR server negotiates HTTP/2 with HTTP/1.1 fallback and redirects", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-secure-hmr-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   await mkdir(path.join(cwd, "src"), { recursive: true });
@@ -263,12 +279,18 @@ test("secure HMR server redirects plain HTTP on the same port", async (t) => {
     path.join(cwd, "bundle.config.js"),
     `export default { port: ${blocker.port}, host: "127.0.0.1", deletePrev: true };\n`,
   );
+  const indexFile = path.join(cwd, "src", "index.html");
+  const html = `<!DOCTYPE html><html><head><title>Secure fixture</title></head><body><main>Secure fixture</main></body></html>`;
+  await writeFile(indexFile, html);
+
+  const entrypoint = path.join(cwd, "serve.mjs");
   await writeFile(
-    path.join(cwd, "src", "index.html"),
-    `<!DOCTYPE html><html><head><title>Secure fixture</title></head><body><main>Secure fixture</main></body></html>`,
+    entrypoint,
+    `import router from ${JSON.stringify(pathToFileURL(bundlePath).href)};
+     router.get("/custom", (req, res) => res.json({ secure: req.secure, hostname: req.hostname }));`,
   );
 
-  const server = spawn(process.execPath, [bundlePath, "--hmr", "--secure"], {
+  const server = spawn(process.execPath, [entrypoint, "--hmr", "--secure"], {
     cwd,
   });
   t.after(() => server.kill("SIGKILL"));
@@ -297,6 +319,43 @@ test("secure HMR server redirects plain HTTP on the same port", async (t) => {
   const app = await requestHttps(securePort, "/");
   assert.equal(app.statusCode, 200);
   assert.match(app.body, /Secure fixture/);
+
+  const session = connectHttp2(`https://127.0.0.1:${securePort}`, {
+    ca: await readFile(path.join(cwd, "localhost.pem")),
+  });
+  t.after(() => session.destroy());
+  await once(session, "connect");
+  assert.equal(session.alpnProtocol, "h2");
+
+  const expectedRoute = { secure: true, hostname: "127.0.0.1" };
+  const customHttp1 = await requestHttps(securePort, "/custom");
+  assert.equal(customHttp1.statusCode, 200);
+  assert.deepEqual(JSON.parse(customHttp1.body), expectedRoute);
+
+  const events = [];
+  const stream = session.request({ ":path": "/hmr" });
+  collectEvents(stream, events);
+  const [headers] = await once(stream, "response");
+  assert.equal(headers[":status"], 200);
+  assert.equal(headers["content-type"], "text/event-stream");
+  assert.equal(headers.connection, undefined);
+  assert.ok(await until(() => events.find(({ type }) => type === "connected")));
+
+  const [page, customHttp2] = await Promise.all([
+    requestHttp2(session, "/index.html"),
+    requestHttp2(session, "/custom"),
+  ]);
+  assert.equal(page.statusCode, 200);
+  assert.match(page.body, /Secure fixture/);
+  assert.equal(customHttp2.statusCode, 200);
+  assert.deepEqual(JSON.parse(customHttp2.body), expectedRoute);
+
+  await writeFile(
+    indexFile,
+    html.replaceAll("Secure fixture", "Updated fixture"),
+  );
+  const update = await until(() => events.find(({ type }) => type === "html"));
+  assert.match(update?.html ?? "", /Updated fixture/);
 });
 
 test("HMR server tries the next port when configured port is occupied", async (t) => {

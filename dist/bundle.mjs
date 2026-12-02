@@ -47,18 +47,16 @@ let router;
 const inlineFiles = new Set();
 let bundledInputs = [];
 const cssInputs = new Map();
-const INLINE_BUNDLE_FILE = /-bundle-\d+.tsx$/;
+const INLINE_BUNDLE_FILE = /-bundle-\d+-[0-9a-f-]{36}\.tsx$/;
 const SUPPORTED_FILES = /\.(html|css|jsx?|tsx?)$/;
 const CONFIG_EXTENSIONS = ["js", "mjs", "cjs", "ts", "mts", "cts"];
 const execFilePromise = promisify(execFile);
 if (bundleConfig.deletePrev) {
     await rm(bundleConfig.build, { force: true, recursive: true });
 }
-async function cleanupStaleInlineBundleFiles() {
-    await htmlTransformer.cleanupStaleInlineBundleFiles();
-}
-async function bundleInlineCode() {
+async function bundleInlineCode(prepare) {
     try {
+        await prepare();
         await minifyCode();
     }
     finally {
@@ -69,23 +67,23 @@ async function bundleInlineCode() {
 }
 async function build(files, firstRun = true) {
     const handlerTasks = [];
-    for (const file of files) {
-        if (INLINE_BUNDLE_FILE.test(file)) {
-            continue;
-        }
-        await createDir(file);
-        if (!SUPPORTED_FILES.test(file)) {
-            if ((await lstat(file)).isDirectory())
+    await bundleInlineCode(async () => {
+        for (const file of files) {
+            if (INLINE_BUNDLE_FILE.test(file)) {
                 continue;
-            if (handlerFile) {
-                handlerTasks.push(limitHandler(() => runHandler(file)));
             }
-            else {
-                await fileCopy(file);
+            await createDir(file);
+            if (!SUPPORTED_FILES.test(file)) {
+                if ((await lstat(file)).isDirectory())
+                    continue;
+                if (handlerFile) {
+                    handlerTasks.push(limitHandler(() => runHandler(file)));
+                }
+                else {
+                    await fileCopy(file);
+                }
             }
-        }
-        else {
-            if (file.endsWith(".html")) {
+            else if (file.endsWith(".html")) {
                 await writeInlineScripts(file);
             }
             else if (file.endsWith(".css")) {
@@ -95,8 +93,7 @@ async function build(files, firstRun = true) {
                 inlineFiles.add(file);
             }
         }
-    }
-    await bundleInlineCode();
+    });
     for (const file of files) {
         if (file.endsWith(".html")) {
             await minifyHTML(file, getBuildPath(file));
@@ -186,13 +183,14 @@ async function build(files, firstRun = true) {
                 await rebuildCSS(files.filter((file) => file.endsWith(".css")));
             }
             const htmlFiles = files.filter((f) => f.endsWith(".html"));
-            if (impact.kind === "html") {
-                const previousHtml = builtHTMLCache.get(file);
-                // To refill the inlineFiles needed to build JS
+            const prepareInlineScripts = async () => {
                 for (const htmlFile of htmlFiles) {
                     await writeInlineScripts(htmlFile);
                 }
-                await bundleInlineCode();
+            };
+            if (impact.kind === "html") {
+                const previousHtml = builtHTMLCache.get(file);
+                await bundleInlineCode(prepareInlineScripts);
                 const html = await minifyHTML(file, getBuildPath(file));
                 serverSentEvents?.({ type: "html", file, html, previousHtml });
             }
@@ -217,10 +215,7 @@ async function build(files, firstRun = true) {
                 else {
                     inlineFiles.add(file);
                 }
-                for (const htmlFile of htmlFiles) {
-                    await writeInlineScripts(htmlFile);
-                }
-                await bundleInlineCode();
+                await bundleInlineCode(prepareInlineScripts);
                 const outputs = [];
                 for (const htmlFile of htmlFiles) {
                     const previousHtml = builtHTMLCache.get(htmlFile);
@@ -480,7 +475,6 @@ async function rebuildCSS(files, config) {
     }
 }
 try {
-    await cleanupStaleInlineBundleFiles();
     const files = await glob(`${bundleConfig.src}/**/*`);
     await build(files
         .map((file) => file.replaceAll(sep, "/"))

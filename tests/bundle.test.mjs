@@ -20,6 +20,106 @@ const repoRoot = path.resolve(new URL("..", import.meta.url).pathname);
 const bundlePath = path.join(repoRoot, "dist", "bundle.mjs");
 const utilsPath = path.join(repoRoot, "dist", "utils.mjs");
 
+test("CLI does not delete output when configuration fails to load", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-config-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "build"));
+  await writeFile(path.join(cwd, "build", "keep.txt"), "keep");
+  await writeFile(
+    path.join(cwd, "bundle.config.js"),
+    'throw new Error("broken config");',
+  );
+
+  await assert.rejects(
+    execFilePromise(process.execPath, [bundlePath], { cwd }),
+    (error) => {
+      assert.match(String(error.stderr), /broken config/);
+      return true;
+    },
+  );
+  assert.equal(
+    await readFile(path.join(cwd, "build", "keep.txt"), "utf8"),
+    "keep",
+  );
+});
+
+test("CLI loads configuration from a path containing a hash", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-config-#-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "pages"));
+  await writeFile(
+    path.join(cwd, "pages", "index.html"),
+    "<main>Configured</main>",
+  );
+  await writeFile(
+    path.join(cwd, "bundle.config.js"),
+    'module.exports = { src: "pages", build: "output" };',
+  );
+
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+  assert.equal(
+    await readFile(path.join(cwd, "output", "index.html"), "utf8"),
+    "<main>Configured</main>",
+  );
+});
+
+test("CLI preserves and builds authored files resembling inline bundles", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-source-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "src"));
+  await writeFile(
+    path.join(cwd, "src", "index.html"),
+    '<script type="module">console.log("page");</script>',
+  );
+  const authored = path.join(cwd, "src", "index-bundle-0.tsx");
+  await writeFile(authored, 'console.log("authored");');
+
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+  assert.equal(await readFile(authored, "utf8"), 'console.log("authored");');
+  assert.match(
+    await readFile(path.join(cwd, "build", "index-bundle-0.js"), "utf8"),
+    /authored/,
+  );
+});
+
+test("CLI cleans up prepared scripts if a later CSS file fails", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-cleanup-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  const source = path.join(cwd, "src");
+  await mkdir(path.join(source, "styles"), { recursive: true });
+  await writeFile(
+    path.join(source, "index.html"),
+    '<script type="module">console.log("page");</script>',
+  );
+  await writeFile(
+    path.join(source, "styles", "broken.css"),
+    "main { color: red;",
+  );
+
+  await assert.rejects(
+    execFilePromise(process.execPath, [bundlePath], { cwd }),
+    (error) => {
+      assert.match(String(error.stderr), /Unclosed block/);
+      return true;
+    },
+  );
+  assert.deepEqual((await readdir(source)).sort(), ["index.html", "styles"]);
+});
+
+test("CLI preserves multiline template literals in emitted HTML", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-literal-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "src"));
+  await writeFile(
+    path.join(cwd, "src", "index.html"),
+    '<script type="module">globalThis.value = `first\n  second`;</script>',
+  );
+
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+  const html = await readFile(path.join(cwd, "build", "index.html"), "utf8");
+  assert.ok(html.includes("`first\n  second`"));
+});
+
 test("CLI builds HTML, CSS, JS, and static files", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
@@ -270,7 +370,9 @@ test("CLI fails cleanly when inline code cannot be bundled", async (t) => {
   );
 
   const srcEntries = await readdir(path.join(cwd, "src"));
-  assert.ok(!srcEntries.some((entry) => /-bundle-\d+\.tsx$/.test(entry)));
+  assert.ok(
+    !srcEntries.some((entry) => /-bundle-\d+-[0-9a-f-]{36}\.tsx$/.test(entry)),
+  );
 });
 
 test("CLI does not pass unresolved local imports to npm", async (t) => {
@@ -479,7 +581,7 @@ test("addHMRCode tags every fragment root node with the same id", async () => {
   assert.equal(mainId, sectionId);
 });
 
-test("CLI keeps importmap and JSON-LD scripts and cleans stale bundles", async (t) => {
+test("CLI keeps importmap and JSON-LD scripts and cleans generated bundles", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
 
@@ -518,8 +620,12 @@ test("CLI keeps importmap and JSON-LD scripts and cleans stale bundles", async (
   const buildEntries = await readdir(path.join(cwd, "build"), {
     recursive: true,
   });
-  assert.ok(!srcEntries.some((e) => /-bundle-\d+\.tsx$/.test(String(e))));
-  assert.ok(!buildEntries.some((e) => /-bundle-\d+\.js$/.test(String(e))));
+  assert.ok(
+    !srcEntries.some((e) => /-bundle-\d+-[0-9a-f-]{36}\.tsx$/.test(String(e))),
+  );
+  assert.ok(
+    !buildEntries.some((e) => /-bundle-\d+-[0-9a-f-]{36}\.js$/.test(String(e))),
+  );
 });
 
 test("CLI honors a custom bundle.config.js src and build directories", async (t) => {

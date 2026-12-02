@@ -339,7 +339,7 @@ test("css event cache-busts stylesheet links", async () => {
   });
 
   const href = document.querySelector("link").getAttribute("href");
-  assert.match(href, /^@public\/base\.css\?v=\d+$/);
+  assert.match(href, /^@public\/base\.css\?__html_bundle_hmr=\d+$/);
 });
 
 test("asset event cache-busts the matching element", async () => {
@@ -353,7 +353,62 @@ test("asset event cache-busts the matching element", async () => {
   });
 
   const src = document.querySelector("img").getAttribute("src");
-  assert.match(src, /^@public\/splash\.webp\?v=\d+$/);
+  assert.match(src, /^@public\/splash\.webp\?__html_bundle_hmr=\d+$/);
+});
+
+test("asset and CSS updates retain URL parameters, fragments, and srcset candidates", async () => {
+  const { document, loadPage } = await setup();
+  document.documentElement.innerHTML = `<head><link rel="stylesheet" href="/styles.css?theme=dark#rules"></head><body>
+    <img src="/images/small.webp?variant=wide#crop" srcset="/images/small.webp?variant=wide 1x, /images/large.webp?variant=large 2x">
+    <picture><source srcset="data:image/png;base64,AAAA 1x, /images/large.webp?variant=large 2x"></picture>
+  </body>`;
+  loadPage("src/index.html", "idx1");
+  window.__htmlBundleHMR.dispatch({ type: "css", file: "src/styles.css" });
+  window.__htmlBundleHMR.dispatch({
+    type: "asset",
+    file: "src/images/large.webp",
+  });
+  window.__htmlBundleHMR.dispatch({
+    type: "asset",
+    file: "src/images/small.webp",
+  });
+
+  assert.match(
+    document.querySelector("link").getAttribute("href"),
+    /^\/styles\.css\?theme=dark&__html_bundle_hmr=\d+#rules$/,
+  );
+  assert.match(
+    document.querySelector("img").getAttribute("src"),
+    /^\/images\/small\.webp\?variant=wide&__html_bundle_hmr=\d+#crop$/,
+  );
+  assert.match(
+    document.querySelector("img").getAttribute("srcset"),
+    /small\.webp\?variant=wide&__html_bundle_hmr=\d+ 1x, \/images\/large\.webp\?variant=large&__html_bundle_hmr=\d+ 2x/,
+  );
+  assert.match(
+    document.querySelector("source").getAttribute("srcset"),
+    /^data:image\/png;base64,AAAA 1x, \/images\/large\.webp\?variant=large&__html_bundle_hmr=\d+ 2x$/,
+  );
+});
+
+test("asset updates leave srcset whitespace and unmatched candidates untouched", async () => {
+  const { document, loadPage } = await setup();
+  document.body.innerHTML = `<picture>
+    <source srcset="/fallback.webp,\t/large.webp 2x">
+    <img srcset="/small.webp\n1x,\n  /large.webp 2x">
+  </picture>`;
+  loadPage("src/index.html", "idx1");
+
+  window.__htmlBundleHMR.dispatch({ type: "asset", file: "src/large.webp" });
+
+  assert.match(
+    document.querySelector("img").getAttribute("srcset"),
+    /^\/small\.webp\n1x,\n  \/large\.webp\?__html_bundle_hmr=\d+ 2x$/,
+  );
+  assert.match(
+    document.querySelector("source").getAttribute("srcset"),
+    /^\/fallback\.webp,\t\/large\.webp\?__html_bundle_hmr=\d+ 2x$/,
+  );
 });
 
 test("a change to an unregistered page is a safe no-op", async () => {

@@ -1,7 +1,7 @@
 # html-bundle
 
 <p align="center">
-  <img src="./logo.jpg" style="width:500px;" />
+  <img src="./logo.jpg" alt="" style="width:500px;" />
 </p>
 
 A (primarily) zero-config bundler for HTML files. The idea is to use HTML as Single File Components, because HTML can already include `<style>` and `<script>` elements.
@@ -46,13 +46,15 @@ $ npm run build
 ## CLI
 
 `--hmr`: boots up a static server and enables Hot Module Replacement. See [HMR](#hmr) for what is hot-patched in place versus reloaded.<br>
-`--secure`: creates a secure HTTP2 over HTTPS instance. Plain HTTP requests to the same host and port redirect to HTTPS. This requires the files `localhost.pem` and `localhost-key.pem` in the root folder. You can generate them with [mkcert](https://github.com/FiloSottile/mkcert) for instance.<br>
+`--secure`: serves HTTP/2 over HTTPS with HTTP/1.1 fallback. Plain HTTP requests to the same host and port redirect to HTTPS. By default, it uses `localhost.pem` and `localhost-key.pem` in the project root. You can generate them with [mkcert](https://github.com/FiloSottile/mkcert).<br>
 `--isCritical`: uses critical to extract and inline critical-path CSS to HTML.<br>
 `--licenseNotices`: generates `THIRD-PARTY-NOTICES.txt`. Disabled by default. Missing-license warnings are suppressed during HMR.<br>
 `--handler`: path to your custom handler. Here, you can handle all non-supported files. You can get the filename via `process.argv[2]`.<br>
 `--handlerConcurrency`: maximum number of handler processes running at once. Defaults to the available CPU count. For image-heavy handlers such as Sharp resizing, try 2, 4, 8, and the default value, then keep the fastest value that does not spike memory.
 
 ## HMR
+
+The development server binds to all interfaces by default and has no authentication. Use `host: "127.0.0.1"` in `bundle.config.js` to limit network exposure, and do not use it as a production server.
 
 With `--hmr`, every change is pushed over a single Server-Sent-Events connection and applied without a full reload wherever that is safe:
 
@@ -104,6 +106,7 @@ Generate the config in the root and call it "bundle.config.js"
 **src:** input path. Default to "src"<br>
 **build:** output path. Defaults to "build"<br>
 **port:** For the HMR Server. Defaults to 5000. If occupied, the server tries the next available port. The startup URL reports the selected port<br>
+**host:** Listening interface for the HMR server. Defaults to `::` (all interfaces); use `127.0.0.1` for loopback only<br>
 **deletePrev:** Whether to delelte the build folder. Defaults to true<br>
 **esbuild:** Your additional config<br>
 **html-minifier-terser:** Your additional config<br>

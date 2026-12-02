@@ -1,8 +1,10 @@
-import { copyFile, mkdir, readFile } from "fs/promises";
+import { access, copyFile, mkdir, readFile } from "fs/promises";
 import path from "path";
 import http from "http";
+import { Http2ServerRequest, Http2ServerResponse } from "node:http2";
+import { pathToFileURL } from "url";
+import { createServer as createPolyglotServer } from "@httptoolkit/httpolyglot";
 import express from "express";
-import httpolyglot from "httpolyglot";
 import postcssrc from "postcss-load-config";
 import cssnano from "cssnano";
 import { createSSEAdapter } from "./hmr-sse.mjs";
@@ -25,9 +27,9 @@ export function getBuildPath(file) {
 export let serverSentEvents;
 export async function createDefaultServer(isSecure) {
     const router = express.Router();
-    const app = express();
+    const routes = express.Router();
     if (isSecure) {
-        app.use((req, res, next) => {
+        routes.use((req, res, next) => {
             const socket = req.socket;
             if (socket.encrypted) {
                 next();
@@ -37,34 +39,42 @@ export async function createDefaultServer(isSecure) {
             res.redirect(307, `https://${host}${req.originalUrl || req.url}`);
         });
     }
-    app.use(router);
-    app.use(express.static(path.join(process.cwd(), bundleConfig.build)));
+    routes.use(router);
+    routes.use(express.static(path.join(process.cwd(), bundleConfig.build)));
     const sse = createSSEAdapter({ keepAlive: !isSecure });
     serverSentEvents = sse.publish;
     router.get("/hmr", (req, reply) => {
         sse.connect(req, reply);
     });
-    app.use(async (_req, res) => {
+    routes.use(async (_req, res) => {
         res.setHeader("Content-Type", "text/html");
         const file = await readFile(path.join(process.cwd(), bundleConfig.build, "index.html"), {
             encoding: "utf-8",
         });
         res.send(file);
     });
-    const secureOptions = isSecure
-        ? {
-            key: bundleConfig.key ||
-                (await readFile(path.join(process.cwd(), "localhost-key.pem"))),
-            cert: bundleConfig.cert ||
-                (await readFile(path.join(process.cwd(), "localhost.pem"))),
+    const app = express().use(routes);
+    if (!isSecure)
+        return [router, http.createServer(app)];
+    const http2App = express().use(routes);
+    Object.setPrototypeOf(http2App.request, Object.create(Http2ServerRequest.prototype, Object.getOwnPropertyDescriptors(express.request)));
+    Object.setPrototypeOf(http2App.response, Object.create(Http2ServerResponse.prototype, Object.getOwnPropertyDescriptors(express.response)));
+    const server = createPolyglotServer({
+        tls: {
+            key: bundleConfig.key || (await readFile("localhost-key.pem")),
+            cert: bundleConfig.cert || (await readFile("localhost.pem")),
+            ALPNProtocols: ["h2", "http/1.1"],
+        },
+    }, (req, res) => {
+        if (req instanceof Http2ServerRequest) {
+            req.headers.host ??= req.authority;
+            http2App(req, res);
         }
-        : undefined;
-    return [
-        router,
-        isSecure
-            ? httpolyglot.createServer(secureOptions, app)
-            : http.createServer({}, app),
-    ];
+        else {
+            app(req, res);
+        }
+    });
+    return [router, server];
 }
 export function listenOnAvailablePort(server, port, host) {
     return new Promise((resolve, reject) => {
@@ -135,12 +145,15 @@ async function getBundleConfig() {
         handler: "",
         host: "::",
     };
+    const cfgPath = path.resolve(process.cwd(), "bundle.config.js");
     try {
-        const cfgPath = path.resolve(process.cwd(), "bundle.config.js");
-        const config = await import(`file://${cfgPath}`);
-        return { ...base, ...config.default };
+        await access(cfgPath);
     }
-    catch {
-        return base;
+    catch (error) {
+        if (error.code === "ENOENT")
+            return base;
+        throw error;
     }
+    const config = await import(pathToFileURL(cfgPath).href);
+    return { ...base, ...config.default };
 }

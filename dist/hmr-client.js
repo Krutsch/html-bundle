@@ -345,7 +345,48 @@ function parseMarkup(htmlText) {
   return html`${htmlText}`;
 }
 function bust(url) {
-  return url.split("?")[0] + "?v=" + Date.now();
+  const hashIndex = url.indexOf("#");
+  const hash = hashIndex === -1 ? "" : url.slice(hashIndex);
+  const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
+  const queryIndex = beforeHash.indexOf("?");
+  const pathname = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const parameters = queryIndex === -1 ? [] : beforeHash.slice(queryIndex + 1).split("&");
+  const retained = parameters.filter(
+    (parameter) => parameter && !parameter.startsWith("__html_bundle_hmr=")
+  );
+  retained.push("__html_bundle_hmr=" + Date.now());
+  return pathname + "?" + retained.join("&") + hash;
+}
+function rewriteSrcset(value, rewriteUrl) {
+  const whitespace = /[\t\n\f\r ]/;
+  let position = 0;
+  let copyFrom = 0;
+  let output = "";
+  while (position < value.length) {
+    const start = position;
+    const first = value[position++];
+    if (first === "," || whitespace.test(first)) continue;
+    while (position < value.length && !whitespace.test(value[position])) {
+      position++;
+    }
+    let urlEnd = position;
+    while (value[urlEnd - 1] === ",") urlEnd--;
+    const url = value.slice(start, urlEnd);
+    const updated = rewriteUrl(url);
+    if (updated !== url) {
+      output += value.slice(copyFrom, start) + updated;
+      copyFrom = urlEnd;
+    }
+    if (urlEnd !== position) continue;
+    let inParentheses = false;
+    while (position < value.length) {
+      const character = value[position++];
+      if (character === "," && !inParentheses) break;
+      if (character === "(") inParentheses = true;
+      else if (character === ")") inParentheses = false;
+    }
+  }
+  return output + value.slice(copyFrom);
 }
 function createHub(src) {
   const registry = /* @__PURE__ */ new Map();
@@ -442,8 +483,7 @@ function createHub(src) {
   }
   function bustStylesheets() {
     document.querySelectorAll('link[rel="stylesheet"][href]').forEach((link) => {
-      const href = link.getAttribute("href").split("?")[0];
-      link.setAttribute("href", href + "?v=" + Date.now());
+      link.setAttribute("href", bust(link.getAttribute("href")));
     });
   }
   function bustAsset(file) {
@@ -453,27 +493,41 @@ function createHub(src) {
     }
     const prefix = src + "/";
     const relative = file.indexOf(prefix) === 0 ? file.slice(prefix.length) : file;
-    const version = "?v=" + Date.now();
-    bustAttribute("img[src]", "src", relative, version);
-    bustAttribute("script[src]", "src", relative, version);
-    bustAttribute("link[href]", "href", relative, version);
-    bustContains("source[srcset]", "srcset", relative, version);
-    bustAttribute("img[data-src]", "data-src", relative, version);
+    bustAttribute("img[src]", "src", relative);
+    bustAttribute("script[src]", "src", relative);
+    bustAttribute("link[href]", "href", relative);
+    bustSrcset("source[srcset], img[srcset]", relative);
+    bustAttribute("img[data-src]", "data-src", relative);
   }
-  function bustAttribute(selector, attribute, relative, version) {
+  function matchesAsset(value, relative) {
+    try {
+      const actual = new URL(value, document.baseURI);
+      const expected = new URL(
+        "/" + relative.replace(/^\/+/, ""),
+        window.location.origin
+      );
+      return actual.origin === expected.origin && actual.pathname === expected.pathname;
+    } catch {
+      return false;
+    }
+  }
+  function bustAttribute(selector, attribute, relative) {
     document.querySelectorAll(selector).forEach((node) => {
       const value = node.getAttribute(attribute);
-      if (value && value.split("?")[0] === relative) {
-        node.setAttribute(attribute, value.split("?")[0] + version);
+      if (value && matchesAsset(value, relative)) {
+        node.setAttribute(attribute, bust(value));
       }
     });
   }
-  function bustContains(selector, attribute, relative, version) {
+  function bustSrcset(selector, relative) {
     document.querySelectorAll(selector).forEach((node) => {
-      const value = node.getAttribute(attribute);
-      if (value && value.split("?")[0].indexOf(relative) !== -1) {
-        node.setAttribute(attribute, value.split("?")[0] + version);
-      }
+      const value = node.getAttribute("srcset");
+      if (!value) return;
+      const updated = rewriteSrcset(
+        value,
+        (url) => matchesAsset(url, relative) ? bust(url) : url
+      );
+      if (updated !== value) node.setAttribute("srcset", updated);
     });
   }
   function connect() {

@@ -1,7 +1,6 @@
 import { readFile, rm, writeFile } from "fs/promises";
+import { randomUUID } from "crypto";
 import type { Node, TextNode } from "@web/parse5-utils";
-import { glob } from "glob";
-import { sep } from "path";
 import { parse, parseFragment, serialize } from "parse5";
 import {
   createScript,
@@ -10,8 +9,6 @@ import {
   getTagName,
 } from "@web/parse5-utils";
 
-const INLINE_BUNDLE_FILE = /-bundle-\d+.tsx$/;
-const TEMPLATE_LITERAL_MINIFIER = /\n\s+/g;
 const hmrIds = new Map<string, string>();
 
 let hmrClientTemplate = "";
@@ -56,10 +53,11 @@ export class HTMLFileTransformation {
   }
 
   async applyBundledScripts(buildFile: string): Promise<void> {
-    for (const { index, node } of this.scripts) {
+    for (const { node, sourceFile } of this.scripts) {
+      const suffix = sourceFile.slice(this.file.length - ".html".length);
       const buildInlineScript = buildFile.replace(
-        ".html",
-        `-bundle-${index}.js`,
+        /\.html$/,
+        suffix.replace(/\.tsx$/, ".js"),
       );
 
       try {
@@ -67,7 +65,7 @@ export class HTMLFileTransformation {
           encoding: "utf-8",
         });
         await rm(buildInlineScript);
-        node.value = scriptContent.replace(TEMPLATE_LITERAL_MINIFIER, " ");
+        node.value = scriptContent;
       } catch {
         // esbuild may not emit a file after a recoverable transformation error.
       }
@@ -119,7 +117,10 @@ export class HTMLTransformer {
           return undefined;
         }
 
-        const sourceFile = file.replace(".html", `-bundle-${index}.tsx`);
+        const sourceFile =
+          previous?.scripts.find((entry) => entry.index === index)
+            ?.sourceFile ||
+          file.replace(/\.html$/, `-bundle-${index}-${randomUUID()}.tsx`);
         return { index, node: scriptTextNode, sourceFile };
       })
       .filter((script): script is InlineScript => script !== undefined);
@@ -133,12 +134,14 @@ export class HTMLTransformer {
       staleFiles.map((sourceFile) => this.removeGeneratedFile(sourceFile)),
     );
 
-    await Promise.all(
-      scripts.map(({ sourceFile, node }) => {
+    for (const { sourceFile, node } of scripts) {
+      if (this.generatedFilesSet.has(sourceFile)) {
+        await writeFile(sourceFile, node.value);
+      } else {
+        await writeFile(sourceFile, node.value, { flag: "wx" });
         this.generatedFilesSet.add(sourceFile);
-        return writeFile(sourceFile, node.value);
-      }),
-    );
+      }
+    }
 
     const transformation = new HTMLFileTransformation(file, DOM, scripts);
     this.files.set(file, transformation);
@@ -177,20 +180,13 @@ export class HTMLTransformer {
     this.generatedFilesSet.clear();
   }
 
-  async cleanupStaleInlineBundleFiles(): Promise<void> {
-    const staleFiles = await glob(`${this.options.src}/**/*-bundle-*.tsx`);
-    await Promise.all(
-      staleFiles.map((file) => rm(file.replaceAll(sep, "/"), { force: true })),
-    );
-  }
-
   private async removeGeneratedFile(sourceFile: string): Promise<void> {
-    this.generatedFilesSet.delete(sourceFile);
+    const owned = this.generatedFilesSet.delete(sourceFile);
     this.removedFilesSet.add(sourceFile);
 
     const buildFile = this.getBuildPath(sourceFile).replace(/\.tsx$/, ".js");
     await Promise.all([
-      rm(sourceFile, { force: true }),
+      ...(owned ? [rm(sourceFile, { force: true })] : []),
       rm(buildFile, { force: true }),
       rm(`${buildFile}.map`, { force: true }),
     ]);

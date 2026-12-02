@@ -1,7 +1,6 @@
 import type { Config } from "./bundle.mjs";
 import type { Router } from "express-serve-static-core";
-import { type Server } from "http";
-import type { Server as HTTPSServer } from "https";
+import type { Server } from "node:net";
 import postcssrc from "postcss-load-config";
 import cssnano from "cssnano";
 import { type HMRMessage } from "./hmr-protocol.mjs";
@@ -13,8 +12,8 @@ export declare function createDir(file: string): Promise<string | undefined>;
 export declare function getBuildPath(file: string): string;
 export type HMREvent = HMRMessage;
 export declare let serverSentEvents: undefined | ((event: HMREvent) => void);
-export declare function createDefaultServer(isSecure: boolean): Promise<[Router, Server | HTTPSServer]>;
-export declare function listenOnAvailablePort(server: Server | HTTPSServer, port: number, host?: string): Promise<number>;
+export declare function createDefaultServer(isSecure: boolean): Promise<[Router, Server]>;
+export declare function listenOnAvailablePort(server: Server, port: number, host?: string): Promise<number>;
 export declare function getPostCSSConfig(): Promise<postcssrc.Result | {
     plugins: (typeof cssnano)[];
     options: {};

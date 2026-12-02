@@ -44,13 +44,15 @@ test("HTML transformation classifies documents, fragments, and preserved scripts
   assert.match(documentTransformation.serialize(), /speculationrules/);
   assert.match(fragmentTransformation.serialize(), /<main>One<\/main>/);
   assert.match(fragmentTransformation.serialize(), /<section>Two<\/section>/);
-  assert.deepEqual(
-    transformer.generatedFiles().sort(),
-    [
-      documentFile.replace(".html", "-bundle-4.tsx"),
-      fragmentFile.replace(".html", "-bundle-0.tsx"),
-    ].sort(),
+  assert.match(
+    documentTransformation.scripts[0].sourceFile,
+    /index-bundle-4-[0-9a-f-]{36}\.tsx$/,
   );
+  assert.match(
+    fragmentTransformation.scripts[0].sourceFile,
+    /fragment-bundle-0-[0-9a-f-]{36}\.tsx$/,
+  );
+  assert.equal(transformer.generatedFiles().length, 2);
 });
 
 test("HTML transformation applies bundled inline scripts and cleans generated files", async (t) => {
@@ -72,21 +74,58 @@ test("HTML transformation applies bundled inline scripts and cleans generated fi
     hmr: false,
   });
   const transformation = await transformer.prepare(file);
-  const generatedJavaScript = buildFile.replace(".html", "-bundle-0.js");
+  const generatedSource = transformation.scripts[0].sourceFile;
+  const generatedJavaScript = path.join(
+    cwd,
+    "build",
+    path.basename(generatedSource).replace(/\.tsx$/, ".js"),
+  );
   await writeFile(generatedJavaScript, `window.value = 2;\n  `);
   await transformation.applyBundledScripts(buildFile);
   await writeFile(buildFile, transformation.serialize());
 
   assert.match(await readFile(buildFile, "utf8"), /window.value = 2;/);
-  assert.deepEqual(transformer.generatedFiles(), [
-    file.replace(".html", "-bundle-0.tsx"),
-  ]);
+  assert.deepEqual(transformer.generatedFiles(), [generatedSource]);
 
   await transformer.cleanupGeneratedFiles();
-  await assert.rejects(readFile(file.replace(".html", "-bundle-0.tsx")), {
+  await assert.rejects(readFile(generatedSource), {
     code: "ENOENT",
   });
   await assert.rejects(readFile(generatedJavaScript), { code: "ENOENT" });
+});
+
+test("HTML transformation preserves whitespace in bundled script literals", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-transform-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "src"), { recursive: true });
+  await mkdir(path.join(cwd, "build"), { recursive: true });
+
+  const file = path.join(cwd, "src", "index.html");
+  const buildFile = path.join(cwd, "build", "index.html");
+  await writeFile(
+    file,
+    '<script type="module">window.value = `first`;</script>',
+  );
+  const transformer = new HTMLTransformer({
+    src: path.join(cwd, "src"),
+    build: path.join(cwd, "build"),
+    hmr: false,
+  });
+  const transformation = await transformer.prepare(file);
+  const script = "window.value = `first\n  second`;\n";
+  await writeFile(
+    path.join(
+      cwd,
+      "build",
+      path
+        .basename(transformation.scripts[0].sourceFile)
+        .replace(/\.tsx$/, ".js"),
+    ),
+    script,
+  );
+  await transformation.applyBundledScripts(buildFile);
+
+  assert.ok(transformation.serialize().includes(script));
 });
 
 test("HTML transformation removes generated files when inline scripts disappear", async (t) => {
@@ -96,8 +135,6 @@ test("HTML transformation removes generated files when inline scripts disappear"
   await mkdir(path.join(cwd, "build"), { recursive: true });
 
   const file = path.join(cwd, "src", "index.html");
-  const oldSource = file.replace(".html", "-bundle-0.tsx");
-  const oldOutput = path.join(cwd, "build", "index-bundle-0.js");
   await writeFile(
     file,
     '<main>Old</main><script type="module">window.old = true;</script>',
@@ -108,7 +145,13 @@ test("HTML transformation removes generated files when inline scripts disappear"
     build: path.join(cwd, "build"),
     hmr: false,
   });
-  await transformer.prepare(file);
+  const transformation = await transformer.prepare(file);
+  const oldSource = transformation.scripts[0].sourceFile;
+  const oldOutput = path.join(
+    cwd,
+    "build",
+    path.basename(oldSource).replace(/\.tsx$/, ".js"),
+  );
   await writeFile(oldOutput, "window.old = true;");
   await writeFile(file, "<main>New</main>");
   await transformer.prepare(file);
@@ -125,8 +168,6 @@ test("HTML transformation removes generated files when a page is deleted", async
   await mkdir(path.join(cwd, "build"), { recursive: true });
 
   const file = path.join(cwd, "src", "index.html");
-  const sourceFile = file.replace(".html", "-bundle-0.tsx");
-  const outputFile = path.join(cwd, "build", "index-bundle-0.js");
   await writeFile(
     file,
     '<main>Page</main><script type="module">window.page = true;</script>',
@@ -137,7 +178,13 @@ test("HTML transformation removes generated files when a page is deleted", async
     build: path.join(cwd, "build"),
     hmr: false,
   });
-  await transformer.prepare(file);
+  const transformation = await transformer.prepare(file);
+  const sourceFile = transformation.scripts[0].sourceFile;
+  const outputFile = path.join(
+    cwd,
+    "build",
+    path.basename(sourceFile).replace(/\.tsx$/, ".js"),
+  );
   await writeFile(outputFile, "window.page = true;");
   await transformer.remove(file);
 
