@@ -9,7 +9,7 @@
 // real file (instead of a generated template string) means backslashes/backticks
 // are literal, avoiding the template-literal escape corruption a generated string
 // is prone to.
-import { render as hydroRender, html, setShouldSetReactivity } from "hydro-js";
+import { createHTMLTag, render as hydroRender, html } from "hydro-js";
 import { decodeHMRMessage, type HMRMessage } from "./hmr-protocol.mjs";
 import { createDOMPatcher, type DOMRenderer } from "./dom-patch.mjs";
 
@@ -17,17 +17,10 @@ import { createDOMPatcher, type DOMRenderer } from "./dom-patch.mjs";
 // feeds it arbitrary DOM nodes and uses `false` for `where` (a detached render),
 // so widen the signature. The assertion is type-only — esbuild strips it and the
 // runtime binding stays hydro-js's `render`.
+const unwiredHTML = createHTMLTag({ reactivity: false });
 const renderer: DOMRenderer = {
   parse: parseMarkup,
   render: hydroRender as unknown as DOMRenderer["render"],
-  withoutReactivity<T>(parse: () => T): T {
-    setShouldSetReactivity(false);
-    try {
-      return parse();
-    } finally {
-      setShouldSetReactivity(true);
-    }
-  },
 };
 
 // HMR messages delivered over the shared EventSource; mirrors the server's
@@ -145,8 +138,11 @@ function isFullDocument(htmlText: string): boolean {
   return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
 }
 
-function parseMarkup(htmlText: string): ReturnType<DOMRenderer["parse"]> {
-  return html`${htmlText}`;
+function parseMarkup(
+  htmlText: string,
+  reactivity?: false,
+): ReturnType<DOMRenderer["parse"]> {
+  return reactivity === false ? unwiredHTML`${htmlText}` : html`${htmlText}`;
 }
 
 function bust(url: string): string {

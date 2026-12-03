@@ -6,13 +6,12 @@ export type HTMLPatchMessage = {
 };
 
 export type DOMRenderer = {
-  parse(htmlText: string): ParsedDOM;
+  parse(htmlText: string, reactivity?: false): ParsedDOM;
   render(
     element: Node,
     where?: Node | string | false,
     shouldSchedule?: boolean,
   ): void;
-  withoutReactivity<T>(parse: () => T): T;
 };
 
 export type DOMPatcherOptions = {
@@ -164,7 +163,7 @@ export function createDOMPatcher(
     try {
       return renderer.parse(htmlText);
     } catch {
-      return renderer.withoutReactivity(() => renderer.parse(htmlText));
+      return renderer.parse(htmlText, false);
     }
   }
 
@@ -381,9 +380,6 @@ export function createNativeDOMRenderer(): DOMRenderer {
     render(element, where) {
       if (!where || typeof where === "string") return;
       where.parentNode?.replaceChild(element, where);
-    },
-    withoutReactivity(parse) {
-      return parse();
     },
   };
 }

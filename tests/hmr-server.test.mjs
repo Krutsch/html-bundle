@@ -304,7 +304,7 @@ test("secure HMR server negotiates HTTP/2 with HTTP/1.1 fallback and redirects",
   );
   assert.ok(listeningMatch, "startup should report selected HTTPS port");
   const securePort = Number(listeningMatch[1]);
-  assert.equal(securePort, blocker.port + 1);
+  assert.ok(securePort > blocker.port, "HTTPS should bind a higher port");
 
   const redirect = await requestHttpRedirect(
     securePort,
@@ -358,7 +358,31 @@ test("secure HMR server negotiates HTTP/2 with HTTP/1.1 fallback and redirects",
   assert.match(update?.html ?? "", /Updated fixture/);
 });
 
-test("HMR server tries the next port when configured port is occupied", async (t) => {
+test("HMR port fallback tries consecutive ports in order", async (t) => {
+  const { listenOnAvailablePort } = await import("../dist/utils.mjs");
+  const server = http.createServer();
+  const attemptedPorts = [];
+  t.mock.method(server, "listen", ({ port }) => {
+    attemptedPorts.push(port);
+    queueMicrotask(() => {
+      if (attemptedPorts.length <= 2) {
+        const error = Object.assign(new Error("Address already in use"), {
+          code: "EADDRINUSE",
+        });
+        server.emit("error", error);
+      } else {
+        server.emit("listening");
+      }
+    });
+    return server;
+  });
+  t.mock.method(server, "address", () => ({ port: attemptedPorts.at(-1) }));
+
+  assert.equal(await listenOnAvailablePort(server, PORT), PORT + 2);
+  assert.deepEqual(attemptedPorts, [PORT, PORT + 1, PORT + 2]);
+});
+
+test("HMR server falls back when configured port is occupied", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-port-fallback-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   await mkdir(path.join(cwd, "src"), { recursive: true });
@@ -387,7 +411,7 @@ test("HMR server tries the next port when configured port is occupied", async (t
   );
   assert.ok(listeningMatch, "startup should report selected HTTP port");
   const port = Number(listeningMatch[1]);
-  assert.equal(port, blocker.port + 1);
+  assert.ok(port > blocker.port, "HTTP should bind a higher port");
 
   const response = await requestHttp(port, "/");
   assert.equal(response.statusCode, 200);

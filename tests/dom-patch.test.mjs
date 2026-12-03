@@ -21,9 +21,6 @@ function setupRenderer(window) {
       if (!where || typeof where === "string") return;
       where.parentNode?.replaceChild(element, where);
     },
-    withoutReactivity(parse) {
-      return parse();
-    },
   };
 }
 

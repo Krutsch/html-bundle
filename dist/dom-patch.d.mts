@@ -4,9 +4,8 @@ export type HTMLPatchMessage = {
     previousHtml?: string;
 };
 export type DOMRenderer = {
-    parse(htmlText: string): ParsedDOM;
+    parse(htmlText: string, reactivity?: false): ParsedDOM;
     render(element: Node, where?: Node | string | false, shouldSchedule?: boolean): void;
-    withoutReactivity<T>(parse: () => T): T;
 };
 export type DOMPatcherOptions = {
     regionSelector: string;

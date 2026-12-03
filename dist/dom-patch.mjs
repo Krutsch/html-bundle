@@ -91,7 +91,7 @@ export function createDOMPatcher(renderer, options) {
             return renderer.parse(htmlText);
         }
         catch {
-            return renderer.withoutReactivity(() => renderer.parse(htmlText));
+            return renderer.parse(htmlText, false);
         }
     }
     function patchChildren(previousParent, nextParent, liveParent, liveDocument) {
@@ -252,9 +252,6 @@ export function createNativeDOMRenderer() {
             if (!where || typeof where === "string")
                 return;
             where.parentNode?.replaceChild(element, where);
-        },
-        withoutReactivity(parse) {
-            return parse();
         },
     };
 }

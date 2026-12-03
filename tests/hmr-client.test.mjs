@@ -55,17 +55,17 @@ async function setup() {
   };
   globalThis.__hydro = await import("hydro-js");
 
-  function loadPage(file, id, src = "src") {
+  function loadPage(file, id, src = "src", library = globalThis.__hydro) {
     const code = clientSrc
       .replace(
-        'import { render as hydroRender, html, setShouldSetReactivity } from "hydro-js";',
-        "const { render: hydroRender, html, setShouldSetReactivity } = globalThis.__hydro;",
+        'import { createHTMLTag, render as hydroRender, html } from "hydro-js";',
+        "const { createHTMLTag, render: hydroRender, html } = library;",
       )
       .replaceAll("__HMR_FILE__", file)
       .replaceAll("__HMR_ID__", id)
       .replaceAll("__HMR_SRC__", src);
     // eslint-disable-next-line no-new-func
-    new Function(code)();
+    new Function("library", code)(library);
   }
 
   return {
@@ -102,6 +102,41 @@ test("shared hub patches a full-document title change in place", async () => {
   });
 
   assert.equal(document.querySelector("title").textContent, "After");
+});
+
+test("HMR parse retry preserves the caller's reactivity setting", async () => {
+  const { window, document, loadPage } = await setup();
+  const { html, hydro, setShouldSetReactivity } = globalThis.__hydro;
+  document.documentElement.innerHTML =
+    "<head><title>Before</title></head><body><main class='center'></main></body>";
+  const next = FULL_AFTER.replace("After", "Unwired retry");
+  let failures = 0;
+  loadPage("src/index.html", "retry", "src", {
+    ...globalThis.__hydro,
+    html(parts, markup) {
+      if (markup === next) {
+        failures++;
+        throw new Error("First parse failed");
+      }
+      return html(parts, markup);
+    },
+  });
+  hydro.hmrRetry = "bound";
+  setShouldSetReactivity(false);
+  try {
+    window.__htmlBundleHMR.dispatch({
+      type: "html",
+      file: "src/index.html",
+      previousHtml: FULL_BEFORE,
+      html: next,
+    });
+    assert.equal(failures, 1);
+    assert.equal(document.title, "Unwired retry");
+    assert.equal(html`<p>{{hmrRetry}}</p>`.textContent, "{{hmrRetry}}");
+  } finally {
+    setShouldSetReactivity(true);
+    hydro.hmrRetry = null;
+  }
 });
 
 test("window.isHMR is hidden from the page's own initial scripts, then set for hot re-runs", async () => {

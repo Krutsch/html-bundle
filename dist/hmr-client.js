@@ -1,5 +1,5 @@
 // src/hmr-client.ts
-import { render as hydroRender, html, setShouldSetReactivity } from "hydro-js";
+import { createHTMLTag, render as hydroRender, html } from "hydro-js";
 
 // src/hmr-protocol.mts
 function isRecord(value) {
@@ -130,7 +130,7 @@ function createDOMPatcher(renderer2, options) {
     try {
       return renderer2.parse(htmlText);
     } catch {
-      return renderer2.withoutReactivity(() => renderer2.parse(htmlText));
+      return renderer2.parse(htmlText, false);
     }
   }
   function patchChildren(previousParent, nextParent, liveParent, liveDocument) {
@@ -280,17 +280,10 @@ function isDocumentHTML(htmlText) {
 }
 
 // src/hmr-client.ts
+var unwiredHTML = createHTMLTag({ reactivity: false });
 var renderer = {
   parse: parseMarkup,
-  render: hydroRender,
-  withoutReactivity(parse) {
-    setShouldSetReactivity(false);
-    try {
-      return parse();
-    } finally {
-      setShouldSetReactivity(true);
-    }
-  }
+  render: hydroRender
 };
 var FILE = "__HMR_FILE__";
 var ID = "__HMR_ID__";
@@ -341,8 +334,8 @@ function isFullDocument(htmlText) {
   const trimmed = htmlText.trimStart().toLowerCase();
   return trimmed.startsWith("<!doctype html") || trimmed.startsWith("<html");
 }
-function parseMarkup(htmlText) {
-  return html`${htmlText}`;
+function parseMarkup(htmlText, reactivity) {
+  return reactivity === false ? unwiredHTML`${htmlText}` : html`${htmlText}`;
 }
 function bust(url) {
   const hashIndex = url.indexOf("#");
