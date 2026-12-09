@@ -693,6 +693,277 @@ test("CLI removes development-only process.env.NODE_ENV branches in production",
   assert.match(html, /production/);
 });
 
+async function createTerserFixture(t, config, files = {
+  "src/index.js": `import "./theme.css";
+let debug = false;
+export function label(value) {
+  return debug ? "DEBUG_BRANCH_MARKER" + value : value;
+}
+console.log(label("ok"));
+`,
+  "src/index.html":
+    '<script type="module">let debug = false; console.log(debug ? "INLINE_MARKER" : "inline-ok");</script>',
+  "src/theme.css": "body { color: #ff0000; margin: 0px; }",
+}) {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-terser-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "src"));
+  await writeFile(
+    path.join(cwd, "package.json"),
+    JSON.stringify({ type: "module" }),
+  );
+  for (const [file, contents] of Object.entries(files)) {
+    await writeFile(path.join(cwd, file), contents);
+  }
+  await writeFile(
+    path.join(cwd, "bundle.config.js"),
+    `export default ${JSON.stringify(config)};`,
+  );
+  return cwd;
+}
+
+test("CLI minifies with terser instead of esbuild when configured", async (t) => {
+  const plain = await createTerserFixture(t, {});
+  const withTerser = await createTerserFixture(t, { terser: true });
+  for (const cwd of [plain, withTerser]) {
+    await execFilePromise(process.execPath, [bundlePath], { cwd });
+  }
+  const read = (cwd, file) => readFile(path.join(cwd, "build", file), "utf8");
+
+  // esbuild keeps branches guarded by a never-assigned `let`; terser folds them
+  assert.match(await read(plain, "index.js"), /DEBUG_BRANCH_MARKER/);
+  assert.match(await read(plain, "index.html"), /INLINE_MARKER/);
+  assert.doesNotMatch(await read(withTerser, "index.js"), /DEBUG_BRANCH_MARKER/);
+  assert.doesNotMatch(await read(withTerser, "index.html"), /INLINE_MARKER/);
+  assert.match(await read(withTerser, "index.html"), /inline-ok/);
+  assert.equal(await read(withTerser, "index.css"), await read(plain, "index.css"));
+
+  const run = async (cwd) =>
+    (
+      await execFilePromise(process.execPath, [
+        path.join(cwd, "build", "index.js"),
+      ])
+    ).stdout;
+  assert.equal(await run(withTerser), "ok\n");
+  assert.equal(await run(withTerser), await run(plain));
+});
+
+test("CLI keeps esbuild banner and footer verbatim when terser is enabled", async (t) => {
+  const esbuild = {
+    banner: { js: "/* BANNER_MARKER */", css: "/* CSS_BANNER */" },
+    footer: { js: "/* FOOTER_MARKER */", css: "/* CSS_FOOTER */" },
+  };
+  const files = {
+    "src/index.js": `#!/usr/bin/env node
+import "./theme.css";
+let debug = false;
+console.log(debug ? "DEBUG_BRANCH_MARKER" : "ok");
+`,
+    "src/theme.css": "body { color: #ff0000; margin: 0px; }",
+  };
+  const plain = await createTerserFixture(t, { esbuild }, files);
+  const withTerser = await createTerserFixture(t, { terser: true, esbuild }, files);
+  for (const cwd of [plain, withTerser]) {
+    await execFilePromise(process.execPath, [bundlePath], { cwd });
+  }
+  const read = (cwd, file) => readFile(path.join(cwd, "build", file), "utf8");
+
+  const code = await read(withTerser, "index.js");
+  assert.ok(code.startsWith("#!/usr/bin/env node\n/* BANNER_MARKER */\n"));
+  assert.ok(code.endsWith("\n/* FOOTER_MARKER */\n"));
+  assert.doesNotMatch(code, /DEBUG_BRANCH_MARKER/);
+  assert.equal(await read(withTerser, "index.css"), await read(plain, "index.css"));
+  const { stdout } = await execFilePromise(process.execPath, [
+    path.join(withTerser, "build", "index.js"),
+  ]);
+  assert.equal(stdout, "ok\n");
+});
+
+test("CLI skips terser when the JavaScript banner or footer contains code", async (t) => {
+  const files = {
+    "src/index.js": 'let debug = false;\nif (debug) console.log("debug");\nconsole.log("always");\n',
+  };
+  for (const esbuild of [
+    // the banner's `if` guards whichever statement the minifier emits first
+    { banner: { js: "if (globalThis.enabled)" } },
+    { banner: { js: "/* comment */" }, footer: { js: '(function () { console.log("footer"); })();' } },
+  ]) {
+    const plain = await createTerserFixture(t, { esbuild }, files);
+    const withTerser = await createTerserFixture(t, { terser: true, esbuild }, files);
+    await execFilePromise(process.execPath, [bundlePath], { cwd: plain });
+    const { stderr } = await execFilePromise(process.execPath, [bundlePath], {
+      cwd: withTerser,
+    });
+
+    assert.match(
+      stderr,
+      /terser is skipped because esbuild\.banner\.js or esbuild\.footer\.js contains code/,
+    );
+    const read = (cwd) => readFile(path.join(cwd, "build", "index.js"), "utf8");
+    assert.equal(await read(withTerser), await read(plain));
+  }
+});
+
+test("CLI leaves literal hash placeholders in banners and footers alone", async (t) => {
+  const placeholder = "/* __html_bundle_hash_0_ */";
+  const cwd = await createTerserFixture(
+    t,
+    {
+      terser: true,
+      esbuild: {
+        banner: { js: placeholder, css: placeholder },
+        footer: { js: placeholder, css: placeholder },
+      },
+    },
+    {
+      "src/s.js": "export const shared = () => 'shared';",
+      "src/a.js": 'import "./theme.css"; import { shared } from "./s.js"; export const a = () => "a-" + shared();',
+      "src/b.js": 'import { shared } from "./s.js"; export const b = () => "b-" + shared();',
+      "src/theme.css": "body { margin: 0px; }",
+    },
+  );
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+
+  const build = path.join(cwd, "build");
+  assert.ok((await readdir(build)).some((file) => /^chunk-/.test(file)));
+  for (const file of ["a.js", "s.js", "a.css"]) {
+    const text = await readFile(path.join(build, file), "utf8");
+    assert.ok(text.startsWith(`${placeholder}\n`), file);
+    assert.ok(text.endsWith(`\n${placeholder}\n`), file);
+  }
+});
+
+test("CLI disables all esbuild JavaScript minification when terser is enabled", async (t) => {
+  const cwd = await createTerserFixture(t, {
+    terser: { compress: false, mangle: false },
+    esbuild: {
+      minify: true,
+      minifyIdentifiers: true,
+      minifySyntax: true,
+      minifyWhitespace: true,
+    },
+  }, {
+    "src/index.js": `export function keepName(descriptiveParameter) {
+      if (descriptiveParameter) return true;
+      return false;
+    }`,
+  });
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+
+  const code = await readFile(path.join(cwd, "build", "index.js"), "utf8");
+  assert.match(code, /if\s*\(descriptiveParameter\)/);
+});
+
+test("CLI minifies custom JavaScript outputs without touching copied assets", async (t) => {
+  const worker = 'var appMode = "legacy";\n';
+  const cwd = await createTerserFixture(t, {
+    terser: true,
+    esbuild: {
+      loader: { ".js": "file" },
+      outExtension: { ".js": ".custom" },
+    },
+  }, {
+    "worker.js": worker,
+    "src/index.ts": `import worker from "../worker.js";
+      let debug = false;
+      console.log(worker, debug ? "DEBUG_BRANCH_MARKER" : "ok");`,
+  });
+  await execFilePromise(process.execPath, [bundlePath], { cwd });
+
+  const build = path.join(cwd, "build");
+  const code = await readFile(path.join(build, "index.custom"), "utf8");
+  assert.doesNotMatch(code, /DEBUG_BRANCH_MARKER/);
+  const asset = (await readdir(build)).find((file) => /^worker-.*\.js$/.test(file));
+  assert.ok(asset);
+  assert.ok(code.includes(asset));
+  assert.equal(await readFile(path.join(build, asset), "utf8"), worker);
+});
+
+test("CLI hashes final terser contents and updates split entry links", async (t) => {
+  const config = (value) => ({
+    terser: { compress: { global_defs: { BUILD_VALUE: value } } },
+    esbuild: {
+      entryNames: "[name]-[hash]",
+      chunkNames: "chunks/[hash]/shared",
+    },
+  });
+  const entry = 'import { message } from "../shared.js"; console.log(message());';
+  const cwd = await createTerserFixture(t, config("first"), {
+    "shared.js": "export function message() { return BUILD_VALUE; }",
+    "src/index.js": entry,
+    "src/other.js": entry,
+  });
+  const build = path.join(cwd, "build");
+  const run = async (value) => {
+    await execFilePromise(process.execPath, [bundlePath], { cwd });
+    const files = (await readdir(build, { recursive: true })).sort();
+    const main = files.find((file) => /^index-.*\.js$/.test(file));
+    const shared = files.find((file) => file.endsWith("shared.js"));
+    assert.ok(main);
+    assert.ok(shared);
+    const { stdout } = await execFilePromise(process.execPath, [path.join(build, main)]);
+    assert.equal(stdout, `${value}\n`);
+    return { main, shared };
+  };
+
+  const first = await run("first");
+  assert.deepEqual(await run("first"), first);
+  await writeFile(
+    path.join(cwd, "bundle.config.js"),
+    `export default ${JSON.stringify(config("second"))};`,
+  );
+  const second = await run("second");
+  assert.notEqual(second.main, first.main);
+  assert.notEqual(second.shared, first.shared);
+});
+
+test("CLI fails instead of emitting incomplete terser output", async (t) => {
+  for (const [terser, expected] of [
+    [{ sourceMap: { url: "index.js.map" } }, /Use esbuild\.sourcemap instead/],
+    [{ format: { code: false } }, /terser did not return JavaScript code/],
+  ]) {
+    const cwd = await createTerserFixture(t, { terser });
+    await assert.rejects(execFilePromise(process.execPath, [bundlePath], { cwd }), (error) => {
+      assert.match(error.stderr, expected);
+      return true;
+    });
+    await assert.rejects(readFile(path.join(cwd, "build", "index.js")), { code: "ENOENT" });
+  }
+});
+
+test("CLI skips terser and keeps esbuild minification when source maps are requested", async (t) => {
+  const cwd = await createTerserFixture(t, {
+    terser: true,
+    esbuild: { sourcemap: true },
+  });
+  const { stderr } = await execFilePromise(process.execPath, [bundlePath], {
+    cwd,
+  });
+
+  assert.match(stderr, /terser is skipped because esbuild\.sourcemap is set/);
+  const code = await readFile(path.join(cwd, "build", "index.js"), "utf8");
+  assert.match(code, /DEBUG_BRANCH_MARKER/);
+  assert.match(code, /sourceMappingURL=index\.js\.map/);
+  await readFile(path.join(cwd, "build", "index.js.map"), "utf8");
+});
+
+test("getTerserOptions keeps reduce_funcs off and follows the esbuild format", async () => {
+  const { getTerserOptions } = await import(
+    pathToFileURL(path.join(repoRoot, "dist", "terser.mjs")).href
+  );
+
+  assert.deepEqual(getTerserOptions(true), {
+    module: true,
+    compress: { passes: 3, reduce_funcs: false },
+  });
+  assert.deepEqual(getTerserOptions({ compress: { passes: 1 } }).compress, {
+    passes: 1,
+    reduce_funcs: false,
+  });
+  assert.equal(getTerserOptions({ compress: false }).compress, false);
+  assert.equal(getTerserOptions(true, "iife").module, false);
+});
+
 test("CLI limits concurrent handler processes and waits for them", async (t) => {
   const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-"));
   t.after(() => rm(cwd, { force: true, recursive: true }));

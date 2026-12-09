@@ -197,6 +197,7 @@ async function getBundleConfig(): Promise<Config> {
     port: 5000,
     esbuild: {},
     "html-minifier-terser": {},
+    terser: false,
     deletePrev: true,
     critical: {},
     isCritical: false,

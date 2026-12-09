@@ -77,6 +77,31 @@ test("HMR license notices suppress missing-license warnings", async (t) => {
   assert.doesNotMatch(stderr, /No root license file found/);
 });
 
+test("HMR keeps esbuild minification when terser is configured", async (t) => {
+  const cwd = await mkdtemp(path.join(tmpdir(), "html-bundle-hmr-terser-"));
+  t.after(() => rm(cwd, { force: true, recursive: true }));
+  await mkdir(path.join(cwd, "src"));
+  await writeFile(
+    path.join(cwd, "package.json"),
+    JSON.stringify({ type: "module" }),
+  );
+  await writeFile(
+    path.join(cwd, "bundle.config.js"),
+    'export default { port: 0, host: "127.0.0.1", terser: true };',
+  );
+  await writeFile(
+    path.join(cwd, "src", "index.js"),
+    'let debug = false;\nexport const label = () => (debug ? "DEBUG_BRANCH_MARKER" : "ok");\n',
+  );
+  const child = spawn(process.execPath, [bundlePath, "--hmr"], { cwd });
+  t.after(() => child.kill());
+  await waitForListening(child);
+
+  const code = await readFile(path.join(cwd, "build", "index.js"), "utf8");
+  assert.match(code, /DEBUG_BRANCH_MARKER/);
+  assert.match(code, /sourceMappingURL=index\.js\.map/);
+});
+
 async function linkHydro(cwd) {
   await mkdir(path.join(cwd, "node_modules"), { recursive: true });
   await symlink(

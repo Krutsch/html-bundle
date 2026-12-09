@@ -109,6 +109,7 @@ Generate the config in the root and call it "bundle.config.js"
 **host:** Listening interface for the HMR server. Defaults to `::` (all interfaces); use `127.0.0.1` for loopback only<br>
 **deletePrev:** Whether to delelte the build folder. Defaults to true<br>
 **esbuild:** Your additional config<br>
+**terser:** `true` or your additional [Terser options](https://terser.org/docs/api-reference/). Defaults to false. Terser replaces esbuild's JavaScript minifier for production builds; esbuild still bundles, compiles, and minifies CSS as configured. Copied assets are unchanged, and hashed entry and chunk names account for the minified output. Defaults: `module` for ESM output, `compress: { passes: 3, reduce_funcs: false }`. Terser is skipped with HMR and, with a warning, when `esbuild.sourcemap` is enabled or `esbuild.banner.js`/`esbuild.footer.js` contains code; comment-only JavaScript banners and footers are kept verbatim. `terser.sourceMap` is not supported; use `esbuild.sourcemap` instead. A Terser error fails the build. `esbuild.keepNames` still applies. Terser can shrink bundles but increases build time and may make some inputs larger, so measure first.<br>
 **html-minifier-terser:** Your additional config<br>
 **critical:** Your additional config<br>
 **installMissingDependencies:** Whether unresolved packages may be installed automatically. Defaults to false<br>

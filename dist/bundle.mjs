@@ -17,8 +17,19 @@ import { fileCopy, createDefaultServer, getPostCSSConfig, getBuildPath, createDi
 import { HTMLTransformer } from "./html-transformation.mjs";
 import { createHTMLRebuildEvents, getBuildImpact } from "./build-impact.mjs";
 import { writeLicenseNotices } from "./license-notices.mjs";
+import { buildWithTerser, getTerserOptions, getTerserSkipReason, warnTerserSkipped, } from "./terser.mjs";
 const isHMR = process.argv.includes("--hmr") || bundleConfig.hmr;
 const licenseNotices = process.argv.includes("--licenseNotices") || bundleConfig.licenseNotices;
+// terser replaces esbuild's minifier; it is skipped for HMR, for source maps (it would invalidate them) and for code in JS banners/footers
+const terserSkipReason = bundleConfig.terser && !isHMR
+    ? getTerserSkipReason(bundleConfig.esbuild ?? {})
+    : undefined;
+if (terserSkipReason) {
+    warnTerserSkipped(terserSkipReason);
+}
+const terserOptions = bundleConfig.terser && !isHMR && !terserSkipReason
+    ? getTerserOptions(bundleConfig.terser, bundleConfig.esbuild?.format)
+    : undefined;
 const isCritical = process.argv.includes("--isCritical") || bundleConfig.isCritical;
 const beasties = new Beasties({
     path: bundleConfig.build,
@@ -338,7 +349,7 @@ async function minifyCSS(file, buildFile) {
 }
 async function minifyCode() {
     try {
-        const result = await esbuild.build({
+        const options = {
             entryPoints: Array.from(inlineFiles),
             charset: "utf8",
             format: "esm",
@@ -354,7 +365,10 @@ async function minifyCode() {
             outbase: bundleConfig.src,
             ...bundleConfig.esbuild,
             metafile: licenseNotices ? true : bundleConfig.esbuild?.metafile,
-        });
+        };
+        const result = terserOptions
+            ? await buildWithTerser(options, terserOptions)
+            : await esbuild.build(options);
         if (licenseNotices) {
             bundledInputs = Object.keys(result.metafile.inputs).map((input) => resolve(bundleConfig.esbuild?.absWorkingDir || process.cwd(), input));
         }
