@@ -50,7 +50,7 @@
     "esbuild": "^0.28.2",
     "express": "^5.3.0",
     "glob": "^15.0.3",
-    "html-minifier-terser": "^7.2.0",
+    "html-minifier-terser": "^8.0.0",
     "jiti": "^2.7.0",
     "p-limit": "^7.3.3",
     "parse5": "^8.1.1",
